@@ -336,6 +336,8 @@ def test_every_real_log_is_rewritten_line_for_line(tmp_path):
     assert len(logs) > 100
     for k, path in enumerate(logs):
         text = open(path, encoding="utf-8", errors="replace").read()
+        if "API:ProfileConfig" not in text:
+            continue            # another API family (xWRL6432, mmWave Studio 4.1): read_config refuses it
         c = studio_log.read_config(text)
         last = {}
         chirps = {}

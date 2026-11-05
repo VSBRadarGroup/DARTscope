@@ -192,8 +192,39 @@ def ccs_root(root: Path) -> Path:
     return base
 
 
+EXIT_GRACE_S = 5.0        # after RESULT: time for the script's disconnect before the tree is ended
+
+
+def _kill_tree(p: subprocess.Popen) -> None:
+    """The node, the cloud agent's node and DSLite under it - DSLite left behind holds the XDS110."""
+    if p.poll() is not None:
+        return
+    if _win():
+        subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"], capture_output=True,
+                       creationflags=subprocess.CREATE_NO_WINDOW)
+    else:
+        import signal
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except OSError:
+            p.kill()
+    try:
+        p.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        pass
+
+
 def jtag(mode: str, *args: str, timeout: float = 120) -> dict:
-    """Run jtag_cfg.js; its 'RESULT {json}' line, or {'ok': False, 'error': ...}."""
+    """
+    Run jtag_cfg.js; its 'RESULT {json}' line, or {'ok': False, 'error': ...}.
+
+    The RESULT line is taken when it comes, not when the process ends: UniFlash 9.1 on
+    Windows connects in ~13 s and prints it, then hangs in its own shutdown (the cloud agent
+    never answers 'close') until its scripting timeout - a minute or two. After the line the
+    script gets EXIT_GRACE_S for its disconnect, then the process tree is ended.
+    """
+    import threading
+    import time
     ti = scripting()
     if ti is None:
         return {"ok": False, "error": NOT_INSTALLED}
@@ -203,21 +234,52 @@ def jtag(mode: str, *args: str, timeout: float = 120) -> dict:
         return {"ok": False, "error": f"cannot prepare {ti.kind}'s scripting folder: {e}"}
     cmd = [str(ti.node), str(ti.launcher), str(JTAG_SCRIPT), mode, *args]
     env = {**os.environ, "CASCADE_CCS_ROOT": str(ccs)}
-    extra = {"creationflags": subprocess.CREATE_NO_WINDOW} if _win() else {}   # no console window
+    # no console window on Windows; its own process group elsewhere, so the tree can be ended
+    extra = {"creationflags": subprocess.CREATE_NO_WINDOW} if _win() else {"start_new_session": True}
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                           timeout=timeout, cwd=HERE, env=env, **extra)
-    except subprocess.TimeoutExpired:
-        return {"ok": False, "error": f"JTAG ({mode}) did not answer within {timeout:.0f} s"}
+        p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
+                             errors="replace", cwd=HERE, env=env, **extra)
     except OSError as e:
         return {"ok": False, "error": f"cannot run {ti.kind}'s node: {e}"}
-    for line in p.stdout.splitlines()[::-1]:
-        if line.startswith("RESULT "):
-            try:
-                return json.loads(line[7:])
-            except ValueError:
-                break
-    tail = (p.stderr or p.stdout).strip().splitlines()
+    out_lines: list[str] = []
+    err_lines: list[str] = []
+    got = threading.Event()
+    result: list[dict] = []
+
+    def read_out():
+        for line in p.stdout:
+            out_lines.append(line)
+            if line.startswith("RESULT ") and not result:
+                try:
+                    result.append(json.loads(line[7:]))
+                except ValueError:
+                    pass
+                got.set()
+
+    def read_err():
+        for line in p.stderr:
+            err_lines.append(line)
+
+    readers = [threading.Thread(target=f, daemon=True) for f in (read_out, read_err)]
+    for t in readers:
+        t.start()
+    deadline = time.monotonic() + timeout
+    while p.poll() is None and not got.is_set() and time.monotonic() < deadline:
+        got.wait(0.2)
+    if got.is_set():
+        try:
+            p.wait(timeout=EXIT_GRACE_S)
+        except subprocess.TimeoutExpired:
+            pass
+    timed_out = p.poll() is None and not got.is_set()
+    _kill_tree(p)
+    for t in readers:
+        t.join(timeout=2)
+    if result:
+        return result[0]
+    if timed_out:
+        return {"ok": False, "error": f"JTAG ({mode}) did not answer within {timeout:.0f} s"}
+    tail = ("".join(err_lines) or "".join(out_lines)).strip().splitlines()
     return {"ok": False, "error": tail[-1] if tail else "no output from jtag_cfg.js"}
 
 

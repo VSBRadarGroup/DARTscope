@@ -1,4 +1,4 @@
-# DARTscope 2.1
+# DARTscope 2.2
 
 Recording and analysis of TI mmWave radar data captured with the DCA1000EVM: a GUI that records
 with the radar (without mmWave Studio), checks a recording, and analyses it - range, velocity,
@@ -11,7 +11,7 @@ batch work.
 
 ## Download and start (Windows)
 
-Run **`DARTscope.exe`** - from the [GitHub Release v2.1](https://github.com/HealthLabVSB/DARTscope/releases/tag/v2.1)
+Run **`DARTscope.exe`** - from the [GitHub Release v2.2](https://github.com/HealthLabVSB/DARTscope/releases/tag/v2.2)
 or [`dist/DARTscope.exe`](dist/DARTscope.exe) in this repository. Nothing has to be installed. The
 program has no console window; everything it reports appears in its **Log** tab.
 
@@ -23,6 +23,28 @@ program has no console window; everything it reports appears in its **Log** tab.
 - The first recording makes Windows ask whether DARTscope may use the network: allow it, for
   public networks too (the DCA1000's network usually counts as one), or no data arrive.
 - Video export (MP4) additionally needs `ffmpeg` on the system PATH.
+
+## Setting up the PC for the DCA1000
+
+[`tools/setup_dca1000.cmd`](tools/setup_dca1000.cmd) (double-click, Windows) or
+`python -m tools.setup_dca1000 check|setup|revert` (Windows, Linux, macOS) sets the wired adapter -
+built in or a USB / Thunderbolt dongle - to 192.168.33.30/24 without a gateway, lets UDP 4096 and
+4098 from the DCA1000 through the firewall, switches off the adapter's power saving, and sets up the
+USB of the DCA1000 and the radar boards (drivers, udev rules, libusb). `check` only looks; `revert`
+puts back every setting it changed (kept in the user's `DARTscope/setup_dca1000_state.json`). The
+same is the **Configure devices** button of the Measure tab (single-chip and cascade): its frame
+turns red when the check finds that this PC does not reach the DCA1000 from 192.168.33.30.
+
+## What is new in 2.2
+
+- **Configure devices**: a button in the Measure tab (single-chip and cascade) and
+  `tools/setup_dca1000` set up the PC for the DCA1000 - the wired adapter, the firewall, power
+  saving and the USB drivers - and put it all back on request. Its frame turns red while this PC
+  does not reach the DCA1000 from 192.168.33.30. An adapter on another network is left alone.
+- **A hint after an adapter change**: a DCA1000 that stays on keeps answering the adapter it first
+  talked to; when it falls silent after a dongle was swapped, the tab says to switch it off and on.
+- **JTAG**: the debugger's result is taken as soon as it comes and its processes are ended -
+  UniFlash 9.1 on Windows hung for minutes in its own shutdown, holding the XDS110.
 
 ## What is new in 2.1
 
@@ -100,6 +122,7 @@ of the manual.
 | Tool | What it does |
 |:---|:---|
 | `python -m acquisition` | record (`capture`), series of settings (`series`), checks (`check`, `verify`) and the Measure window (`gui`) |
+| `python -m tools.setup_dca1000` | sets up, checks (`check`) or reverts (`revert`) the PC for the DCA1000 |
 | `python -m tools.health_report` | the capture health report of one or many recordings |
 | `python -m tools.decode_check` | decodes every recording of a folder and compares the results |
 | `python -m tools.pair_reference` | which somnograph session covers which radar recording, and the offset |

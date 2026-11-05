@@ -84,9 +84,15 @@ def preflight(cfg: RadarConfig, folder: str | None = None, bind_ip: str = "",
                 alive = dca.system_aliveness()
                 ver = dca.read_fpga_version() if alive else None
             ok = bool(alive and ver and "playback" not in ver)
+            from .netsetup import note_answer, silence_hint
+            hint = None
+            if ver:
+                note_answer(d.host_ip)
+            elif src == d.host_ip:
+                hint = silence_hint(d.host_ip)          # another dongle since it last answered?
             out.append(Status("DCA1000", ok, f"FPGA {ver}" if ver else
-                              f"no answer from {d.dca_ip}:{d.config_port} (power, Ethernet "
-                              f"cable, switches as for mmWave Studio?)"))
+                              f"no answer from {d.dca_ip}:{d.config_port} - " + (hint or
+                              "power, Ethernet cable, switches as for mmWave Studio?")))
         except Dca1000Error as e:
             out.append(Status("DCA1000", False, str(e)))
     if studio_port:

@@ -147,6 +147,7 @@ class MeasureTab:
         self._apply_settings()
         self._detect_ports()
         self._evaluate()
+        self._check_net()
         self.frame.after(100, self._poll)
         self.frame.bind("<Destroy>", self._on_destroy, add="+")
         self.frame.winfo_toplevel().bind_all("<KeyPress-space>", self._on_space, add="+")
@@ -170,10 +171,15 @@ class MeasureTab:
         self.port_combo.grid(row=0, column=2, sticky="w")
         ttk.Button(dev, text="Detect", command=self._detect_ports).grid(row=0, column=3, padx=4)
         ttk.Button(dev, text="Check DCA1000", command=self._check_dca).grid(row=0, column=4, padx=4)
+        # tools/setup_dca1000 with administrator rights; red while the DCA1000's address is wrong
+        from acquisition.netsetup import ConfigureDevices
+        # under Check DCA1000: the row above is as wide as the window already
+        self.configure_dev = ConfigureDevices(dev, before=self._before_configure, log=self._configure_log,
+                                              after=self._after_configure).grid(row=1, column=4, padx=4, pady=(2, 2))
         self.radar_state = ttk.Label(dev, text="radar: not powered", foreground=theme.SECONDARY)
         self.radar_state.grid(row=1, column=0, sticky="w", padx=4, pady=(2, 2))
         self.dev_status = ttk.Label(dev, text="", foreground=theme.SECONDARY, wraplength=900)
-        self.dev_status.grid(row=1, column=1, columnspan=4, sticky="w", padx=(16, 4))
+        self.dev_status.grid(row=1, column=1, columnspan=3, sticky="w", padx=(16, 4))
 
         # packed before the notebook: the notebook expands into what is left, so the
         # Take panel must claim its strip first
@@ -565,12 +571,44 @@ class MeasureTab:
         self.dev_status.configure(text="checking the DCA1000 ...", foreground=theme.SECONDARY)
 
         def work():
+            from acquisition.netsetup import network_status
+            try:
+                net = network_status(cfg.dca.host_ip, cfg.dca.dca_ip)
+            except Exception:
+                net = None
             try:
                 rows = preflight(cfg, folder=self.folder_var.get() or None)
-                self.q.put(("dca", rows))
+                self.q.put(("dca", rows, net))
             except Exception as e:
-                self.q.put(("dca", e))
+                self.q.put(("dca", e, net))
         threading.Thread(target=work, daemon=True).start()
+
+    def _check_net(self):
+        """Only the address (no packet to the DCA1000): the Configure devices frame at start."""
+        def work():
+            from acquisition.netsetup import network_status
+            try:
+                self.q.put(("net", network_status(self.base_cfg.dca.host_ip, self.base_cfg.dca.dca_ip)))
+            except Exception:
+                pass
+        threading.Thread(target=work, daemon=True).start()
+
+    def _before_configure(self):
+        if self.state != IDLE:
+            return "a take is prepared or running - Stop / cancel it first"
+        self._close_backend()           # lets go of the DCA1000, so the set-up can ask it
+        self._update_radar_state()
+        self.dev_status.configure(text="configuring the devices (a window asks for administrator rights) ...",
+                                  foreground=theme.SECONDARY)
+        return None
+
+    @staticmethod
+    def _configure_log(line, level=None):
+        print(f"[Measure] {line}")
+
+    def _after_configure(self, code):
+        self._detect_ports()
+        self._check_dca()
 
     def _on_mode(self):
         if self.state not in (IDLE,):
@@ -820,8 +858,11 @@ class MeasureTab:
             if self.job_kind == "series":
                 self._series_paused(f"error: {e}")
             self.report_error("Measurement", f"{type(e).__name__}: {e}", e)
+        elif kind == "net":
+            self.configure_dev.mark(msg[1])
         elif kind == "dca":
             rows = msg[1]
+            self.configure_dev.mark(msg[2])
             if isinstance(rows, Exception):
                 self.dev_status.configure(text=f"check failed: {rows}", foreground=LEVEL_FG["error"])
             else:

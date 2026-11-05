@@ -41,6 +41,7 @@ a = Analysis(
            ('cascade/AM273x_XDS110.ccxml', 'cascade'),         # its target configuration
            ('cascade/firmware/am273x_cascade_param.xer5f', 'cascade/firmware'),  # and firmware
            ('cascade/firmware/LICENSE-TI.txt', 'cascade/firmware'),  # its TI BSD-3 notice
+           ('tools/setup_dca1000.ps1', 'tools'),               # Configure devices (Measure tabs)
            ('LICENSE', '.')],                                  # DARTscope's MIT license
     hiddenimports=[],
     hookspath=[],

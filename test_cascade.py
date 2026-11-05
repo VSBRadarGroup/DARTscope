@@ -142,6 +142,10 @@ def test_the_tab_without_hardware(tk_root, tk_pump, tmp_path, monkeypatch):
     monkeypatch.setattr(cascade_gui, "_settings_path", lambda: tmp_path / "cascade.json")
     monkeypatch.setattr(cascade_gui, "check_dca1000", lambda: None)
     monkeypatch.setattr(cascade_gui.hardware, "xds110_present", lambda: False)
+    from acquisition import netsetup     # this PC's own network must not decide the label
+    monkeypatch.setattr(netsetup, "network_status",
+                        lambda *a, **k: netsetup.NetStatus(True, netsetup.HOST_IP, "on 192.168.33.30"))
+    monkeypatch.setattr(netsetup, "silence_hint", lambda *a, **k: None)
     top = tk.Toplevel(tk_root)
     try:
         tab = cascade_gui.CascadeTab(top)
@@ -400,6 +404,13 @@ def test_jtag_runs_the_debugger_and_reads_its_result(tmp_path, monkeypatch):
     ti = _fake_node(tmp_path, "print('Error: cannot connect to the XDS110', file=sys.stderr); sys.exit(1)\n")
     monkeypatch.setattr(hardware, "scripting", lambda: ti)
     assert hardware.jtag("probe") == {"ok": False, "error": "Error: cannot connect to the XDS110"}
+    # RESULT, then a hang in the debugger's shutdown (UniFlash 9.1 on Windows): the result
+    # once the grace is over, not a timeout
+    ti = _fake_node(tmp_path, "print('RESULT {\"ok\": true}', flush=True); import time; time.sleep(30)\n")
+    monkeypatch.setattr(hardware, "scripting", lambda: ti)
+    monkeypatch.setattr(hardware, "EXIT_GRACE_S", 0.5)
+    t0 = time.time()
+    assert hardware.jtag("probe", timeout=20) == {"ok": True} and time.time() - t0 < 10
     ti = _fake_node(tmp_path, "import time; time.sleep(30)\n")
     monkeypatch.setattr(hardware, "scripting", lambda: ti)
     t0 = time.time()
@@ -488,3 +499,66 @@ def test_the_single_chip_tab_takes_its_own_board_before_the_cascades_xds110():
     det = detect(FakeRegistry(active=["COM3", "COM9", "COM11", "COM12", "COM13", "COM14", "COM15"], extra=xds))
     assert [p.name for p in det.radar_candidates] == ["COM15", "COM3"]
     assert det.radar.name == "COM15" and "cascade" in det.radar_candidates[1].board
+
+
+# --- Configure devices (acquisition/netsetup.py, tools/setup_dca1000) -----------------------
+
+def test_configure_devices_runs_the_setup_and_reports(tk_root, tk_pump, monkeypatch):
+    """The button with the set-up faked - nothing here changes the PC."""
+    import tkinter as tk
+    from acquisition import netsetup
+    calls, logged, after = [], [], []
+
+    def fake(mode="setup"):
+        calls.append(mode)
+        return 0, "  OK    192.168.33.30/24\n  FAIL  firewall\n  plain"
+
+    monkeypatch.setattr(netsetup, "run_configure", fake)
+    top = tk.Toplevel(tk_root)
+    try:
+        box = netsetup.ConfigureDevices(top, log=lambda line, level=None: logged.append((line.strip(), level)),
+                                        after=after.append).pack()
+        box.mark(netsetup.NetStatus(False, "10.0.0.1", "wrong"))
+        assert box.bad and box.box.cget("highlightbackground") != box.bg
+        box.mark(netsetup.NetStatus(True, netsetup.HOST_IP, "right"))
+        assert not box.bad and box.box.cget("highlightbackground") == box.bg
+        box.run()
+        end = time.time() + 5
+        while time.time() < end and not after:
+            tk_pump(top)
+            time.sleep(0.02)
+        assert calls == ["setup"] and after == [0]
+        assert ("OK    192.168.33.30/24", "ok") in logged and ("FAIL  firewall", "error") in logged
+        assert logged[-1][1] == "ok" and str(box.button.cget("state")) == "normal"
+        # a take prepared: not run, and it says why
+        calls.clear()
+        box.before = lambda: "a take is running"
+        box.run()
+        assert calls == [] and logged[-1] == ("Configure devices: a take is running", "warning")
+    finally:
+        top.destroy()
+
+
+def test_configure_devices_is_packed_into_the_exe():
+    spec = (Path(__file__).parent / "DARTscope.spec").read_text(encoding="utf-8")
+    assert "tools/setup_dca1000.ps1" in spec
+
+
+@pytest.mark.skipif(not hardware._win(), reason="the PowerShell script")
+def test_the_check_of_setup_dca1000_in_the_exes_folder_layout(tmp_path):
+    """DARTscope.exe unpacks the script next to acquisition/radarlink_host.py only: python on
+    the PATH must not run 'python -m acquisition' there (a false FAIL). -CheckOnly only looks."""
+    import shutil
+    import subprocess
+    here = Path(__file__).parent
+    (tmp_path / "tools").mkdir()
+    (tmp_path / "acquisition").mkdir()
+    shutil.copy(here / "tools" / "setup_dca1000.ps1", tmp_path / "tools")
+    shutil.copy(here / "acquisition" / "radarlink_host.py", tmp_path / "acquisition")
+    p = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                        str(tmp_path / "tools" / "setup_dca1000.ps1"), "-CheckOnly",
+                        "-StateFile", str(tmp_path / "state.json")],
+                       capture_output=True, text=True, errors="replace", timeout=180)
+    assert "No module named" not in p.stdout + p.stderr
+    assert "python -m acquisition check reported a FAIL" not in p.stdout
+    assert "DCA1000 set-up (check only)" in p.stdout and not (tmp_path / "state.json").exists()

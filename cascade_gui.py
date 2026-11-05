@@ -117,17 +117,23 @@ class CascadeTab:
         self.frame.pack(fill="both", expand=True)
         dev = ttk.LabelFrame(self.frame, text="Cascade devices")
         dev.pack(side="top", fill="x", padx=8, pady=(6, 4))
+        # the buttons packed first: they keep their room, a long status label is cut instead.
+        # Configure devices runs tools/setup_dca1000 with administrator rights; its frame is
+        # red while the DCA1000's address is wrong
+        from acquisition.netsetup import ConfigureDevices
+        self.configure_dev = ConfigureDevices(dev, before=self._before_configure, log=self._configure_log,
+                                              after=lambda code: self.check_devices()).pack(side="right", padx=(0, 6))
+        ttk.Button(dev, text="Check devices", command=self.check_devices).pack(side="right", padx=6)
+        ttk.Button(dev, text="Test JTAG", command=self.test_jtag).pack(side="right")
+        # calibrated or not, in sight before every take
+        self.cal_lbl = tk.Label(dev, text="", font=theme.font(10, "bold"), anchor="w")
+        self.cal_lbl.pack(side="right", padx=(6, 12))
         self.dca_lbl = ttk.Label(dev, text="DCA1000")
         self.dca_lbl.pack(side="left", padx=(6, 18), pady=4)
         self.jtag_lbl = ttk.Label(dev, text="Cascade JTAG")
         self.jtag_lbl.pack(side="left", padx=(0, 18))
         self.fw_lbl = ttk.Label(dev, text="", foreground=theme.SECONDARY)
         self.fw_lbl.pack(side="left")
-        ttk.Button(dev, text="Check devices", command=self.check_devices).pack(side="right", padx=6)
-        ttk.Button(dev, text="Test JTAG", command=self.test_jtag).pack(side="right")
-        # calibrated or not, in sight before every take
-        self.cal_lbl = tk.Label(dev, text="", font=theme.font(10, "bold"), anchor="w")
-        self.cal_lbl.pack(side="right", padx=(6, 12))
 
         self.nb = ttk.Notebook(self.frame)
         self.nb.pack(fill="both", expand=True, padx=8, pady=4)
@@ -370,13 +376,51 @@ class CascadeTab:
             return
 
         def work():
-            self.q.put(("devices", check_dca1000(), hardware.xds110_present(), hardware.scripting()))
+            from acquisition.netsetup import network_status, note_answer, silence_hint
+            try:
+                net = network_status()
+            except Exception:
+                net = None
+            dca = check_dca1000()
+            hint = None
+            try:
+                if dca:
+                    note_answer()
+                elif net is not None and net.ok:
+                    hint = silence_hint()       # another dongle since it last answered?
+            except Exception:
+                pass
+            self.q.put(("devices", dca, hardware.xds110_present(), hardware.scripting(), net, hint))
         threading.Thread(target=work, daemon=True).start()
 
-    def _show_devices(self, dca, xds, ti):
-        self.dca_lbl.configure(text=f"DCA1000: ✓ FPGA {dca}" if dca else
-                               "DCA1000: ✗ no answer (5 V, Ethernet, 192.168.33.30, or another tab holds it)",
-                               foreground=theme.GREEN if dca else theme.RED)
+    def _before_configure(self):
+        if self._busy():
+            return "a take or the JTAG test is running - wait for it"
+        why = self.release_hardware() if self.release_hardware else None
+        if why:
+            return why
+        self.dca_lbl.configure(text="DCA1000: configuring (a window asks for administrator rights) ...",
+                               foreground=theme.SECONDARY)
+        return None
+
+    def _configure_log(self, line, level=None):
+        self.logmsg(line, level if level in ("ok", "error") else None)
+
+    def _show_devices(self, dca, xds, ti, net=None, hint=None):
+        self.configure_dev.mark(net)
+        if dca:
+            self.dca_lbl.configure(text=f"DCA1000: ✓ FPGA {dca}", foreground=theme.GREEN)
+        elif hint:
+            self.dca_lbl.configure(text="DCA1000: ✗ no answer - switch it off and on (another adapter)",
+                                   foreground=theme.RED)
+            self.logmsg("✗ DCA1000: " + hint, "error")
+        elif net is not None and not net.ok:
+            self.dca_lbl.configure(text=f"DCA1000: ✗ wrong IP ({net.source or 'no adapter'}, not 192.168.33.30)",
+                                   foreground=theme.RED)
+            self.logmsg("✗ DCA1000: " + net.detail, "error")
+        else:
+            self.dca_lbl.configure(text="DCA1000: ✗ no answer (5 V, Ethernet, 192.168.33.30, or another tab holds it)",
+                                   foreground=theme.RED)
         self.jtag_lbl.configure(text="Cascade JTAG: ✓ XDS110" if xds else "Cascade JTAG: ✗ no XDS110 (cascade USB)",
                                 foreground=theme.GREEN if xds else theme.RED)
         fw = hardware.FIRMWARE
